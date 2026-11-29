@@ -19,6 +19,7 @@ Usage:
   python build.py --clean   # clean dist/ first, then build
 """
 import os
+import re
 import sys
 import shutil
 import subprocess
@@ -51,12 +52,24 @@ COMPANY_NAME = "ReedSkill"
 
 
 def _read_version():
-    """Read VERSION, strip a leading 'v', return the bare numeric version (e.g. 2.0.0)."""
+    """Read VERSION, strip a leading 'v', return the bare version (e.g. 2.0.0).
+
+    v2.3.125-private1: a private build may carry a non-numeric suffix; the
+    display string (About dialog, VERSION file) keeps it, but Windows version
+    resources and NSIS VIProductVersion only accept dotted numbers. Use
+    :func:`_numeric_version` for those fields.
+    """
     try:
         with open(os.path.join(HERE, "VERSION"), encoding="utf-8") as fh:
             return fh.read().strip().lstrip("vV")
     except Exception:
         return ""
+
+
+def _numeric_version():
+    """Numeric prefix of VERSION (2.3.125-private1 -> 2.3.125) for build metadata."""
+    m = re.match(r"^(\d+(?:\.\d+)*)", _read_version())
+    return m.group(1) if m else ""
 
 
 def _nuitka_options():
@@ -92,7 +105,7 @@ def _nuitka_options():
     # the unsigned exe look more legitimate and lower heuristic scores.
     if WIN:
         opt += ["--windows-console-mode=disable"]
-        _ver = _read_version()
+        _ver = _numeric_version()
         if _ver:
             opt += ["--company-name=" + COMPANY_NAME,
                     "--product-name=" + PRODUCT_NAME,

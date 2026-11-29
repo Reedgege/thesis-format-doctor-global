@@ -287,6 +287,21 @@ def test_refresh_on_launch_carries_version_fields(tmp_license, monkeypatch):
     assert ver["update_available"] is True       # 9.9.9 > 当前 2.3.58
 
 
+def test_private_suffix_version_not_prompted_to_upgrade(tmp_license, monkeypatch):
+    """自用版 2.3.125-private1 面对中台 2.3.125 时**不能**被判成旧版弹升级横幅。"""
+    assert lic._parse_version_tuple("2.3.125-private1") == (2, 3, 125)
+    assert lic._parse_version_tuple("2.3.125") == (2, 3, 125)
+    monkeypatch.setattr(lic, "_check_latest_version",
+                        lambda: {"latest_version": "2.3.125",
+                                 "download_url": "https://paperformatpro.com/download"})
+    monkeypatch.setattr(lic, "_safe_heartbeat",
+                        lambda code, machine: {"ok": True, "status": "active"})
+    from src import versioninfo
+    monkeypatch.setenv("TFD_VERSION", "2.3.125-private1")
+    assert versioninfo.app_version() == "2.3.125-private1"
+    assert lic._version_info_from(public=lic._check_latest_version())["update_available"] is False
+
+
 def test_refresh_on_launch_version_absent_degrades(tmp_license, monkeypatch):
     """版本字段缺失/解析失败 → 降级为无更新，绝不抛异常（后端未部署时也能跑）。"""
     monkeypatch.setattr(lic, "_check_latest_version", lambda: None)

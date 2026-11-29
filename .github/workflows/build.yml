@@ -11,6 +11,19 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    # 自用版出包：手动触发时默认只编 Windows、只留 artifact，不发布 Release。
+    # 正式发版仍走 tag push（两个 input 都不生效），发版流程完全不变。
+    inputs:
+      windows_only:
+        description: "Build Windows only (private local build)"
+        type: boolean
+        required: false
+        default: true
+      publish_release:
+        description: "Publish a GitHub Release (false = artifacts only, nothing public)"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   # 回归测试。跑在 Windows runner 上（带 tkinter、且与主要分发平台一致），
@@ -83,17 +96,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # 手动触发 + windows_only=true 时矩阵只留 Windows，省 mac/linux 十几分钟；
+      # tag 发版不受影响，仍编三平台 7 个资产。
       matrix:
-        include:
-          - os: windows
-            runner: windows-latest
-            ext: ".exe"
-          - os: macos
-            runner: macos-latest
-            ext: ""
-          - os: linux
-            runner: ubuntu-latest
-            ext: ""
+        include: ${{ (github.event_name == 'workflow_dispatch' && inputs.windows_only)
+          && fromJSON('[{"os":"windows","runner":"windows-latest","ext":".exe"}]')
+          || fromJSON('[{"os":"windows","runner":"windows-latest","ext":".exe"},{"os":"macos","runner":"macos-latest","ext":""},{"os":"linux","runner":"ubuntu-latest","ext":""}]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -183,7 +191,10 @@ jobs:
         shell: pwsh
         run: |
           $VER = (Get-Content VERSION).Trim()
-          $VERNUM = $VER -replace '^v',''
+          # VIProductVersion only accepts dotted numbers; private suffixes
+          # (e.g. 2.3.125-private1) stay in $VER for display but are stripped here.
+          $VERNUM = ([regex]::Match($VER, '^\d+(\.\d+)*')).Value
+          if (-not $VERNUM) { $VERNUM = "0.0.0" }
           $MAKENSIS = "C:\Program Files (x86)\NSIS\makensis.exe"
           if (-not (Test-Path $MAKENSIS)) { $MAKENSIS = "makensis" }
           & $MAKENSIS /DVERSION=$VER /DVERNUM=$VERNUM installer.nsi
@@ -502,7 +513,8 @@ jobs:
             release/paperformatpro-linux.AppImage
             release/paperformatpro-linux.deb
           if-no-files-found: ignore
-          retention-days: 1
+          # 自用包要下载到本机，1 天容易过期；正式发版仍 1 天（Release 已挂资产）。
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   # NOTE: the offline code generator is intentionally NOT built here, and its source is
   # NOT in this repository. Signing now lives in a seller-local unified issuer
@@ -516,7 +528,11 @@ jobs:
   release:
     name: Publish Release
     needs: build
-    if: needs.build.result == 'success'
+    # 🔴 手动触发默认不发 Release —— 自用版只留 artifact，绝不覆盖线上 v2.3.125。
+    # 显式勾 publish_release=true 或 tag push 才发布（正式发版流程不变）。
+    if: >-
+      needs.build.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish_release)
     runs-on: ubuntu-latest
     permissions:
       contents: write

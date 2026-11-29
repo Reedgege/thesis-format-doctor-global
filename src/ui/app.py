@@ -49,6 +49,7 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 from ..engine import checker, report as report_mod
+from ..engine import comments as comments_mod
 from ..engine.docx_reader import DocxReadError, PAPER_SIZES
 from ..engine.fixer import compute_changes, fix_docx, same_file, _compute_changes
 from ..engine.questionnaire import (
@@ -1662,7 +1663,11 @@ class App:
         # 初始化高级区可用态（与当前来源一致：默认内置规范 → 置灰折叠）
         self._apply_source_mode(self.source_mode.get(), refresh=False)
 
-        # ④ 导出 AI 模板：属于「导入配置」的一部分，放在配置区下方（v2.3.19 按钮重组：
+        # ④ 批注作者名：常驻行，**故意不放进会被置灰的高级区** ——
+        # 选内置规范（APA/MLA/IEEE）时高级区折叠，但批注名随时要能改。
+        self._build_comment_author(parent)
+
+        # ⑤ 导出 AI 模板：属于「导入配置」的一部分，放在配置区下方（v2.3.19 按钮重组：
         # 左卡=输入/配置，右卡=操作/结果）。它不是主操作，用次级按钮，不抢视觉主角。
         self._spacer(parent)
         self._export_btn = RoundButton(parent, self.tr("btn_export_ai"),
@@ -1671,6 +1676,68 @@ class App:
         self._export_btn.pack(fill="x")
         # 它只在来源 = AI 导入时才有意义（6/7 项互斥），建完按当前来源收一次口
         self._sync_export_visible()
+
+    def _build_comment_author(self, parent):
+        """批注作者名输入框（常驻，不受来源模式置灰影响）。
+
+        写入 ``~/.paperformatpro/settings.json`` 的 ``comment_author``；下一遍
+        「一键修正」写入的 Word 批注即用这个名字。清空 = 回退默认 PaperFormat Pro。
+        保存失败只在状态文字里提示，绝不弹模态框挡住修正流程。
+        """
+        F = self.F
+        self._spacer(parent)
+        self._hairline(parent)
+
+        row = tk.Frame(parent, bg=theme.SURFACE)
+        row.pack(fill="x", pady=(theme.FIELD_GAP, 0))
+        IconBadge(row, "gear", size=theme.BADGE_SIZE,
+                  bg=theme.SURFACE).pack(side="left")
+        tk.Label(row, text=self.tr("comment_author_label"), bg=theme.SURFACE,
+                 fg=theme.TEXT, font=F["F_LABEL"]).pack(side="left", padx=(8, 0))
+
+        self._comment_author_var = tk.StringVar(value=comments_mod.get_comment_author())
+        ent = tk.Entry(row, textvariable=self._comment_author_var,
+                       font=F["F_BODY"], width=22,
+                       bg=theme.SURFACE_SOFT, fg=theme.TEXT,
+                       insertbackground=theme.TEXT, relief="flat",
+                       highlightthickness=1,
+                       highlightbackground=theme.BORDER,
+                       highlightcolor=theme.PRIMARY)
+        ent.pack(side="right", ipady=4)
+        self._comment_author_entry = ent
+        # 失焦 / 回车都保存；空值回退默认（引擎侧 get_comment_author 已处理，这里
+        # 顺手把输入框回填成默认值，免得用户以为没生效）
+        ent.bind("<FocusOut>", lambda e: self._save_comment_author())
+        ent.bind("<Return>", lambda e: (self._save_comment_author(), "break")[1])
+
+        self._comment_author_status = tk.Label(
+            parent, text=self.tr("comment_author_hint"), bg=theme.SURFACE,
+            fg=theme.TEXT_2, font=F["F_HELP"], anchor="w", justify="left")
+        self._comment_author_status.pack(fill="x", pady=(2, 0))
+        _auto_wrap(self._comment_author_status, parent, theme.CARD_PAD_X)
+
+    def _save_comment_author(self):
+        """保存批注作者名；只更新状态文字，不触发布局重排（避免花屏）。"""
+        ent = getattr(self, "_comment_author_entry", None)
+        if ent is None:
+            return
+        try:
+            typed = self._comment_author_var.get().strip()
+        except Exception:
+            typed = ""
+        if not typed:
+            typed = comments_mod.DEFAULT_COMMENT_AUTHOR
+        ok = comments_mod.set_comment_author(typed)
+        try:
+            self._comment_author_var.set(comments_mod.get_comment_author())
+        except Exception:
+            pass
+        try:
+            self._comment_author_status.config(
+                text=self.tr("comment_author_saved") if ok else self.tr("comment_author_failed"),
+                fg=theme.SUCCESS if ok else theme.ERROR)
+        except Exception:
+            pass
 
     def _hairline(self, parent):
         """字段之间的极细分隔线。

@@ -627,13 +627,18 @@ _P_VERSION = "/api/version"
 
 
 def _parse_version_tuple(v: str) -> tuple:
-    """把 ``"2.3.58"`` 解析成 ``(2, 3, 58)`` 用于比较；非法段按 0 处理。"""
+    """把 ``"2.3.58"`` 解析成 ``(2, 3, 58)`` 用于比较；非法段按 0 处理。
+
+    v2.3.125-private1（自用版）的末段 ``125-private1`` 不能整段当非法 → 0，
+    否则本地被当成 2.3.0，中台 2.3.125 一比就弹「有新版本」横幅，把自用版
+    用户往正式版下载页引。这里逐段取**数字前缀**（``125-private1`` → 125），
+    与中台纯数字版本比较时视为同一版，不会被提示升级。
+    """
+    import re
     out = []
     for part in (v or "").split("."):
-        try:
-            out.append(int(part))
-        except Exception:
-            out.append(0)
+        m = re.match(r"^\s*(\d+)", part)
+        out.append(int(m.group(1)) if m else 0)
     return tuple(out) if out else (0,)
 
 

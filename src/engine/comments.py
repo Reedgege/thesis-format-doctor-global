@@ -4,9 +4,13 @@ PaperFormat Pro —— 用 python-docx 的 Part 模型在文档里写入批注�
 让用户知道「哪段被改了、按什么规则改的、该怎么手动调」。
 
 设计铁律（移植自国内版踩坑记录）：
-- 每遍修正开头先 `strip_our_comments()` 清掉本工具上一遍写的批注（按作者标记判定），
-  避免「旧气泡带下来」显得脏（国内版 Pit 4）。这样无论跑多少遍，批注始终是「当前这一遍」的。
-- 批注作者固定为 COMMENT_AUTHOR，绝不改写用户 / 模板原有批注。
+- 每遍修正开头先 `strip_our_comments()` 清掉本工具上一遍写的批注（按**固定身份标记**
+  判定，见 _OUR_COMMENT_MARKER），避免「旧气泡带下来」显得脏（国内版 Pit 4）。
+  这样无论跑多少遍，批注始终是「当前这一遍」的。
+- 🔴 身份标记与显示作者名**必须分开**（v2.3.125-private1）：显示名可由用户在界面里改
+  （`w:author`），但清除标记固定写死，绝不跟着作者名变 —— 否则用户一改名，上一遍
+  写的旧批注就认不出来、清不掉，反复修正会堆一堆旧气泡。
+- 绝不改写用户 / 模板原有批注（只清带我们固定标记的）。
 - 批注只加在「被改动的段」与「标题段」上；正文逐段不逐一加（太吵），改为文档首段一条
   汇总批注说明本遍全部页面 / 正文级改动。
 - 全部英文（海外用户）。
@@ -26,8 +30,40 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from lxml import etree
 
-# 本工具批注的统一作者标记；strip_our_comments 据此识别并清除本工具产物。
-COMMENT_AUTHOR = "PaperFormat Pro"
+try:
+    from ..settings import get_setting, update_setting
+except ImportError:
+    # 兼容把 src/ 与 src/engine/ 都塞进 sys.path 的历史测试导入方式
+    from settings import get_setting, update_setting   # type: ignore[no-redef]
+
+# 批注作者的**默认显示名**（界面可改，落盘在 settings.json 的 comment_author）。
+DEFAULT_COMMENT_AUTHOR = "PaperFormat Pro"
+# 兼容旧调用方 / 测试引用的名字。
+COMMENT_AUTHOR = DEFAULT_COMMENT_AUTHOR
+
+_SETTINGS_KEY = "comment_author"
+
+# 🔴 固定身份标记（不是显示名！）：所有本工具批注都写 w:initials="TFD"，
+# strip_our_comments 只认这个。历史上本就写死这个值，所以老版本写的批注也带它 ——
+# 改作者名不需要迁移。用户改名后上一遍的旧批注依旧能被认出并清掉。
+_OUR_COMMENT_MARKER = "TFD"
+# 更老的版本 / 极端情况：万一有条本工具批注没带 initials 标记，仍按默认作者名兜底认。
+_LEGACY_AUTHOR = DEFAULT_COMMENT_AUTHOR
+
+
+def get_comment_author() -> str:
+    """当前批注作者名（界面可改）；空值 / 非字符串一律回退默认。"""
+    val = get_setting(_SETTINGS_KEY)
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    return DEFAULT_COMMENT_AUTHOR
+
+
+def set_comment_author(name: str) -> bool:
+    """设置批注作者名（合并写，不动 lang 等其他设置）。失败返回 False。"""
+    if not isinstance(name, str) or not name.strip():
+        return False
+    return update_setting(_SETTINGS_KEY, name.strip())
 
 _W_COMMENTS_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _COMMENT_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
@@ -86,7 +122,8 @@ def _reserialize(part, root) -> None:
 def add_comment(document, para, text: str) -> int:
     """在 para 旁加一条批注，返回批注 id。
 
-    - 在 comments.xml 追加一个 w:comment（作者=COMMENT_AUTHOR）；
+    - 在 comments.xml 追加一个 w:comment（作者=界面配置的批注名，默认 PaperFormat Pro）；
+    - 身份标记 w:initials 恒为 _OUR_COMMENT_MARKER，与显示名无关（见模块 docstring）；
     - 在段落首尾插入 w:commentRangeStart / w:commentRangeEnd，并在段尾追加
       w:commentReference run。
     """
@@ -96,9 +133,9 @@ def add_comment(document, para, text: str) -> int:
 
     c = OxmlElement("w:comment")
     c.set(qn("w:id"), str(nid))
-    c.set(qn("w:author"), COMMENT_AUTHOR)
+    c.set(qn("w:author"), get_comment_author())
     c.set(qn("w:date"), datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    c.set(qn("w:initials"), "TFD")
+    c.set(qn("w:initials"), _OUR_COMMENT_MARKER)
     cp = OxmlElement("w:p")
     cr = OxmlElement("w:r")
     ct = OxmlElement("w:t")
@@ -132,7 +169,11 @@ def add_comment(document, para, text: str) -> int:
 
 
 def strip_our_comments(document) -> int:
-    """清掉本工具上一遍写的批注（按作者标记），返回清除的批注数。
+    """清掉本工具上一遍写的批注（按**固定身份标记**），返回清除的批注数。
+
+    🔴 绝不按 w:author 认（作者名现在可由用户改）—— 按 w:initials == _OUR_COMMENT_MARKER 认，
+    老版本批注（作者名 = 默认名但 initials 缺失时）再按默认作者名兜底。
+    这样用户改了批注名之后，上一遍写的旧批注依然清得掉。
 
     同时移除 document.xml 里对应的 commentRangeStart / commentRangeEnd /
     commentReference 标记，避免残留孤立标记。幂等：无本工具批注时返回 0。
@@ -151,10 +192,18 @@ def strip_our_comments(document) -> int:
     root = getattr(part, "element", None)
     if root is None:
         root = parse_xml(part.blob)
+    def _is_ours(c):
+        # ① 固定 initials 标记（当前实现 + 所有历史版本都写这个值）——首选；
+        # ② 万一 initials 缺失，退到默认作者名兜底（极老版本 / 外部手工构造）。
+        # 绝不拿「当前配置的作者名」来认，否则一改名旧批注就清不掉了。
+        if c.get(qn("w:initials")) == _OUR_COMMENT_MARKER:
+            return True
+        return c.get(qn("w:initials")) is None and c.get(qn("w:author")) == _LEGACY_AUTHOR
+
     our_ids = {
         c.get(qn("w:id"))
         for c in root.findall(qn("w:comment"))
-        if c.get(qn("w:author")) == COMMENT_AUTHOR
+        if _is_ours(c)
     }
     if not our_ids:
         return 0

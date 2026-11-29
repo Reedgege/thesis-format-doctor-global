@@ -22,6 +22,13 @@ import platform
 import shutil
 from pathlib import Path
 
+try:
+    from .. import settings as _settings          # 正常包路径 src.ui -> src.settings
+except ImportError:
+    # 有些历史测试把 src/ 与 src/ui/ 都塞进 sys.path 后 `from ui import i18n`，
+    # 此时 ../../ 会越过顶层包；退回绝对路径，保证两种导入方式都能用。
+    import settings as _settings                  # type: ignore[no-redef]
+
 LANGS = ("en", "zh")
 DEFAULT_LANG = "en"          # 海外版默认英文（老板 2026-09-11 定）
 
@@ -43,50 +50,23 @@ BRAND_NAME = "ReedSkill"
 def settings_file() -> Path:
     """实际设置文件路径（每次读 env，便于运行时切换 / 测试隔离）。
 
-    v2.3.10 重命名：新目录 ``.paperformatpro`` 不存在但旧目录
-    ``.thesis-format-doctor-global`` 的 settings.json 还在时，一次性复制到新路径，
-    后续读写都走新路径 —— 老用户升级后语言偏好不丢。
+    实现迁到 ``src/settings.py``（engine 也要用同一份设置，不能反向依赖 ui）。
+    这里保留同名函数供旧调用方 / 测试继续引用。
     """
-    env = os.environ.get("TFD_SETTINGS_FILE")
-    if env:
-        return Path(env)
-    if not SETTINGS_FILE.exists() and SETTINGS_FILE_LEGACY.exists():
-        try:
-            SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(SETTINGS_FILE_LEGACY, SETTINGS_FILE)
-        except Exception:
-            return SETTINGS_FILE_LEGACY
-    return SETTINGS_FILE
+    return _settings.settings_file()
 
 
 def load_lang() -> str:
     """读语言偏好；任何异常都回退到默认语言（设置文件绝不阻塞启动）。"""
-    try:
-        f = settings_file()
-        if f.is_file():
-            raw = json.loads(f.read_text(encoding="utf-8"))
-            lang = (raw or {}).get("lang")
-            if lang in LANGS:
-                return lang
-    except Exception:
-        pass
-    return DEFAULT_LANG
+    lang = _settings.get_setting("lang")
+    return lang if lang in LANGS else DEFAULT_LANG
 
 
 def save_lang(lang: str) -> bool:
-    """写语言偏好（原子写）；失败返回 False —— 记不住偏好不影响本次使用。"""
+    """写语言偏好（合并写，不动同文件里的批注作者名）；非法值返回 False。"""
     if lang not in LANGS:
         return False
-    try:
-        f = settings_file()
-        f.parent.mkdir(parents=True, exist_ok=True)
-        data = {"lang": lang}
-        tmp = f.with_name(f.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(str(tmp), str(f))
-        return True
-    except Exception:
-        return False
+    return _settings.update_setting("lang", lang)
 
 
 def other_lang(lang: str) -> str:
@@ -303,6 +283,10 @@ STRINGS: dict = {
         "adv_label": "Advanced options",
         "adv_hint": "Questionnaire  ·  Import configuration  ·  AI assistance",
         "chip_style_hint": "“Other” means a custom template — pair it with a university template or questionnaire.",
+        "comment_author_label": "Comment author",
+        "comment_author_hint": "The name shown on comments added when you fix a document.",
+        "comment_author_saved": "Saved",
+        "comment_author_failed": "Could not save. Check your settings file.",
 
         # 选中状态行（新布局里这些显示在字段控件内部：未选=占位灰字，已选=蓝色文件名）
         "st_paper_none": "No document selected",
@@ -713,6 +697,10 @@ STRINGS: dict = {
         "adv_label": "高级选项",
         "adv_hint": "格式问卷  ·  导入配置  ·  AI 辅助",
         "chip_style_hint": "「Other」= 自定义规范；请配学校模板或格式问卷。",
+        "comment_author_label": "批注作者名",
+        "comment_author_hint": "一键修正时写入文档的批注署名。",
+        "comment_author_saved": "已保存",
+        "comment_author_failed": "保存失败，请检查设置文件。",
 
         "st_paper_none": "未选择文档",
         "st_paper_sample": "Thesis_Final.docx",
